@@ -65,6 +65,9 @@ _BrokerInput = Listing | int | str
 _Item = TypeVar("_Item")
 _Result = TypeVar("_Result")
 
+# Mobile search statuses that mean "this path is closed to us", not "bad query".
+_MOBILE_SEARCH_UNAVAILABLE = frozenset({401, 403})
+
 
 @dataclass(slots=True)
 class Funda:
@@ -469,7 +472,10 @@ class Funda:
 
             detail = getattr(response, "text", "")[:200]
             suffix = f": {detail}" if detail else ""
-            raise SearchError(f"Search failed (status {response.status_code}){suffix}")
+            raise SearchError(
+                f"Search failed (status {response.status_code}){suffix}",
+                status_code=response.status_code,
+            )
 
         raise SearchError("Search failed without a response")
 
@@ -488,7 +494,10 @@ class Funda:
                 error = entry["error"]
                 reason = error.get("reason") if isinstance(error, dict) else str(error)
                 status = entry.get("status", "unknown")
-                raise SearchError(f"Search failed (status {status}): {reason}")
+                raise SearchError(
+                    f"Search failed (status {status}): {reason}",
+                    status_code=status if isinstance(status, int) else None,
+                )
 
     def _autocomplete(self, autocomplete: LocationAutocomplete) -> JsonDict:
         payload = autocomplete.to_payload()
@@ -507,18 +516,35 @@ class Funda:
             detail = getattr(response, "text", "")[:200]
             suffix = f": {detail}" if detail else ""
             raise SearchError(
-                f"Location autocomplete failed (status {response.status_code}){suffix}"
+                f"Location autocomplete failed (status {response.status_code}){suffix}",
+                status_code=response.status_code,
             )
 
         raise SearchError("Location autocomplete failed without a response")
 
     def _search_results(self, search: _Search) -> list[Listing]:
+        """Search via the mobile API, falling back to Funda's web search.
+
+        The mobile search API now requires an app token (HTTP 401) and is
+        sometimes refused outright (HTTP 403 or a dropped connection). In those
+        cases the same query is answered from the www.funda.nl search page.
+        """
         try:
             return parse_search_results(self._search(search))
         except SearchError as exc:
-            if "status 401" not in str(exc):
+            if exc.status_code not in _MOBILE_SEARCH_UNAVAILABLE:
                 raise
+            mobile_error: Exception = exc
+        except FundaRequestError as exc:
+            mobile_error = exc
+
+        try:
             return self._search_web(search)
+        except SearchError as exc:
+            raise SearchError(
+                f"{exc} (mobile search API was also unavailable: {mobile_error})",
+                status_code=exc.status_code,
+            ) from exc
 
     def _search_web(self, search: _Search) -> list[Listing]:
         search.to_params()
@@ -576,15 +602,21 @@ class Funda:
                 params[name] = value
 
         offering_path = "huur" if search.category == "rent" else "koop"
-        response = self.web_session.get(
-            f"{WEB_SEARCH_BASE}/{offering_path}/",
-            params=params,
-            timeout=self.timeout,
-        )
+        url = f"{WEB_SEARCH_BASE}/{offering_path}/"
+        self._transport._pace_request(url)
+        try:
+            response = self.web_session.get(url, params=params, timeout=self.timeout)
+        except curl_requests.errors.RequestsError as exc:
+            raise SearchError(f"Search failed: Funda web search request failed: {exc}") from exc
         if response.status_code != 200:
-            detail = getattr(response, "text", "")[:200]
-            suffix = f": {detail}" if detail else ""
-            raise SearchError(f"Search failed (status {response.status_code}){suffix}")
+            detail = _FundaTransport._rejection_detail(response)
+            if not detail:
+                text = getattr(response, "text", "")[:200]
+                detail = f": {text}" if text else ""
+            raise SearchError(
+                f"Search failed (status {response.status_code}){detail}",
+                status_code=response.status_code,
+            )
         response_text = getattr(response, "text", "")
         if "__akam_recaptcha_validate" in response_text or "Je bent bijna" in response_text:
             raise SearchError("Search failed: Funda web search was blocked by bot protection")

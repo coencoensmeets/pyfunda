@@ -175,9 +175,11 @@ class _FundaTransport:
                     json_data=json_data,
                     fingerprint_start_index=fingerprint_start_index,
                 )
-            except (requests.errors.RequestsError, TLSClientException):
+            except (requests.errors.RequestsError, TLSClientException) as exc:
                 if attempt >= self.max_retries:
-                    raise
+                    raise FundaRequestError(
+                        f"Funda {method} {url} failed after {attempt + 1} attempts: {exc}"
+                    ) from exc
                 fingerprint_start_index = self._reset_transport(
                     rotate=not self._fingerprint_proven
                 )

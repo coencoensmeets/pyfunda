@@ -18,7 +18,15 @@ class ListingNotFound(FundaError, LookupError):
 
 
 class SearchError(FundaError, RuntimeError):
-    """Raised when the Funda search endpoint rejects a query."""
+    """Raised when the Funda search endpoint rejects a query.
+
+    ``status_code`` holds the HTTP status when the failure came from an HTTP
+    response, and is ``None`` for parse errors or connection failures.
+    """
+
+    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 class PriceHistoryError(FundaError, LookupError):
