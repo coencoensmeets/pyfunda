@@ -9,7 +9,10 @@ from urllib.parse import urlsplit
 
 from curl_cffi import requests
 import tls_client
-from tls_client.exceptions import TLSClientExeption  # upstream typo, do not "fix"
+try:
+    from tls_client.exceptions import TLSClientException
+except ImportError:  # tls-client < 1.0.2 spelled it TLSClientExeption
+    from tls_client.exceptions import TLSClientExeption as TLSClientException
 
 from funda.constants import DEFAULT_MAX_RETRIES, FINGERPRINT_POOL, RETRY_STATUS_CODES
 from funda.exceptions import FingerprintError, FundaRequestError
@@ -172,7 +175,7 @@ class _FundaTransport:
                     json_data=json_data,
                     fingerprint_start_index=fingerprint_start_index,
                 )
-            except (requests.errors.RequestsError, TLSClientExeption):
+            except (requests.errors.RequestsError, TLSClientException):
                 if attempt >= self.max_retries:
                     raise
                 fingerprint_start_index = self._reset_transport(
